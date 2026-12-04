@@ -21,6 +21,11 @@ import {
   ShiftClosingRecord,
 } from '../types/pos';
 import { calculateOrderTotals, generateId } from '../utils/format';
+import {
+  staticLoadState,
+  staticResetDemo,
+  staticSaveState,
+} from '../services/staticFallback';
 
 export interface CartDraft {
   orderId?: string;
@@ -66,6 +71,7 @@ interface ToastMessage {
 
 interface PosContextValue {
   state: PosState;
+  runtimeMode: 'backend' | 'static';
   isInitialLoading: boolean;
   isSyncing: boolean;
   cloudHealth: CloudHealthInfo | null;
@@ -158,6 +164,7 @@ const PosContext = createContext<PosContextValue | null>(null);
 
 export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [state, setState] = useState<PosState>(() => createInitialPosState());
+  const [runtimeMode, setRuntimeMode] = useState<'backend' | 'static'>('backend');
   const [isInitialLoading, setIsInitialLoading] = useState<boolean>(true);
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [cloudHealth, setCloudHealth] = useState<CloudHealthInfo | null>(null);
@@ -169,6 +176,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [receiptOrder, setReceiptOrder] = useState<Order | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
+  const runtimeModeRef = useRef<'backend' | 'static'>('backend');
   const hydratedRef = useRef(false);
   const suppressNextSyncRef = useRef(false);
   const syncTimerRef = useRef<number | null>(null);
@@ -184,16 +192,43 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const refreshCloudState = useCallback(async () => {
     try {
       const res = await fetch('/api/state');
+      const contentType = res.headers.get('content-type') || '';
+      const isJson = contentType.includes('application/json');
+
+      if (res.status === 404 || !isJson) {
+        runtimeModeRef.current = 'static';
+        setRuntimeMode('static');
+        const fallback = await staticLoadState();
+        suppressNextSyncRef.current = true;
+        setState(fallback.state);
+        setCloudHealth(fallback.health);
+        hydratedRef.current = true;
+        return;
+      }
+
       if (!res.ok) {
         const errBody = await res.json().catch(() => ({}));
         throw new Error(errBody.error || 'Gagal memuat data dari server');
       }
+
       const data = (await res.json()) as { state: PosState; health: CloudHealthInfo };
+      runtimeModeRef.current = 'backend';
+      setRuntimeMode('backend');
       suppressNextSyncRef.current = true;
       setState(data.state);
       setCloudHealth(data.health);
       hydratedRef.current = true;
     } catch (err) {
+      if (runtimeModeRef.current === 'static' || err instanceof TypeError) {
+        runtimeModeRef.current = 'static';
+        setRuntimeMode('static');
+        const fallback = await staticLoadState();
+        suppressNextSyncRef.current = true;
+        setState(fallback.state);
+        setCloudHealth(fallback.health);
+        hydratedRef.current = true;
+        return;
+      }
       const message = err instanceof Error ? err.message : 'Gagal menghubungi server';
       notify(message, 'warning');
     } finally {
@@ -205,7 +240,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     void refreshCloudState();
   }, [refreshCloudState]);
 
-  // Auto-sync state changes to backend / Supabase
+  // Auto-sync state changes to backend / Supabase / static storage
   useEffect(() => {
     if (!hydratedRef.current) return;
     if (suppressNextSyncRef.current) {
@@ -220,11 +255,25 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     syncTimerRef.current = window.setTimeout(async () => {
       setIsSyncing(true);
       try {
+        if (runtimeModeRef.current === 'static') {
+          await staticSaveState(state);
+          return;
+        }
+
         const res = await fetch('/api/state', {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(state),
         });
+        const contentType = res.headers.get('content-type') || '';
+
+        if (res.status === 404 || !contentType.includes('application/json')) {
+          runtimeModeRef.current = 'static';
+          setRuntimeMode('static');
+          await staticSaveState(state);
+          return;
+        }
+
         if (!res.ok) {
           const errBody = await res.json().catch(() => ({}));
           throw new Error(errBody.error || 'Gagal menyinkronkan ke cloud');
@@ -234,6 +283,12 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setCloudHealth(data.health);
         }
       } catch (err) {
+        if (runtimeModeRef.current === 'static' || err instanceof TypeError) {
+          runtimeModeRef.current = 'static';
+          setRuntimeMode('static');
+          await staticSaveState(state);
+          return;
+        }
         const msg = err instanceof Error ? err.message : 'Sinkronisasi cloud gagal';
         notify(msg, 'warning');
       } finally {
@@ -1034,19 +1089,36 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const resetDemoData = async () => {
     setIsSyncing(true);
     try {
-      const res = await fetch('/api/reset-demo', { method: 'POST' });
-      if (!res.ok) {
-        const errBody = await res.json().catch(() => ({}));
-        throw new Error(errBody.error || 'Gagal mereset data demo');
+      let data: { state: PosState; health: CloudHealthInfo };
+      if (runtimeModeRef.current === 'static') {
+        data = await staticResetDemo();
+      } else {
+        const res = await fetch('/api/reset-demo', { method: 'POST' });
+        const contentType = res.headers.get('content-type') || '';
+        if (res.status === 404 || !contentType.includes('application/json')) {
+          runtimeModeRef.current = 'static';
+          setRuntimeMode('static');
+          data = await staticResetDemo();
+        } else if (!res.ok) {
+          const errBody = await res.json().catch(() => ({}));
+          throw new Error(errBody.error || 'Gagal mereset data demo');
+        } else {
+          data = (await res.json()) as { state: PosState; health: CloudHealthInfo };
+        }
       }
-      const data = (await res.json()) as { state: PosState; health: CloudHealthInfo };
+
       suppressNextSyncRef.current = true;
       setState(data.state);
       setCloudHealth(data.health);
       setCart(EMPTY_CART);
       setPaymentModalOrderId(null);
       setReceiptOrder(null);
-      notify('Data demo Warung Wedangan Gareng telah direset di cloud', 'info');
+      notify(
+        runtimeModeRef.current === 'static'
+          ? 'Data demo Warung Wedangan Gareng telah direset'
+          : 'Data demo Warung Wedangan Gareng telah direset di cloud',
+        'info'
+      );
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Gagal reset data demo';
       notify(msg, 'warning');
@@ -1059,6 +1131,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     <PosContext.Provider
       value={{
         state,
+        runtimeMode,
         isInitialLoading,
         isSyncing,
         cloudHealth,

@@ -12,8 +12,15 @@ import {
   TrendingUp,
   X,
 } from 'lucide-react';
-import type { OwnerReportResponse, ReportPeriod } from '../../server/analytics';
+import type { OwnerReportResponse, ReportPeriod } from '../utils/analytics';
 import { usePos } from '../context/PosContext';
+import {
+  staticComputeOwnerReport,
+  staticOwnerChangePin,
+  staticOwnerSetupPin,
+  staticOwnerStatus,
+  staticOwnerVerifyPin,
+} from '../services/staticFallback';
 import { formatDateTime, formatRupiah, getTodayDateInput } from '../utils/format';
 
 interface OwnerAuthStatus {
@@ -23,7 +30,7 @@ interface OwnerAuthStatus {
 }
 
 export const OwnerReportsView: React.FC = () => {
-  const { ownerToken, setOwnerToken, notify } = usePos();
+  const { state, runtimeMode, ownerToken, setOwnerToken, notify } = usePos();
 
   const [authStatus, setAuthStatus] = useState<OwnerAuthStatus | null>(null);
   const [statusLoading, setStatusLoading] = useState(true);
@@ -57,16 +64,28 @@ export const OwnerReportsView: React.FC = () => {
   const loadAuthStatus = useCallback(async () => {
     setStatusLoading(true);
     try {
+      if (runtimeMode === 'static') {
+        const data = await staticOwnerStatus();
+        setAuthStatus(data);
+        return;
+      }
       const res = await fetch('/api/owner/status');
+      const contentType = res.headers.get('content-type') || '';
+      if (res.status === 404 || !contentType.includes('application/json')) {
+        const data = await staticOwnerStatus();
+        setAuthStatus(data);
+        return;
+      }
       if (!res.ok) throw new Error('Gagal memeriksa status PIN');
       const data = (await res.json()) as OwnerAuthStatus;
       setAuthStatus(data);
     } catch {
-      setAuthStatus({ pinConfigured: false, needsSetup: true, managedByEnv: false });
+      const data = await staticOwnerStatus();
+      setAuthStatus(data);
     } finally {
       setStatusLoading(false);
     }
-  }, []);
+  }, [runtimeMode]);
 
   useEffect(() => {
     void loadAuthStatus();
@@ -77,6 +96,10 @@ export const OwnerReportsView: React.FC = () => {
     setReportLoading(true);
     setReportError(null);
     try {
+      if (runtimeMode === 'static') {
+        setReport(staticComputeOwnerReport(state, period, customStart, customEnd));
+        return;
+      }
       const params = new URLSearchParams({ period });
       if (period === 'custom') {
         params.set('startDate', customStart);
@@ -92,6 +115,11 @@ export const OwnerReportsView: React.FC = () => {
         setAuthError('Sesi Owner berakhir. Masukkan PIN kembali.');
         return;
       }
+      const contentType = res.headers.get('content-type') || '';
+      if (res.status === 404 || !contentType.includes('application/json')) {
+        setReport(staticComputeOwnerReport(state, period, customStart, customEnd));
+        return;
+      }
       if (!res.ok) {
         const errBody = await res.json().catch(() => ({}));
         throw new Error(errBody.error || 'Gagal memuat laporan Owner');
@@ -103,7 +131,7 @@ export const OwnerReportsView: React.FC = () => {
     } finally {
       setReportLoading(false);
     }
-  }, [ownerToken, period, customStart, customEnd, setOwnerToken]);
+  }, [ownerToken, runtimeMode, state, period, customStart, customEnd, setOwnerToken]);
 
   useEffect(() => {
     if (ownerToken) {
@@ -124,16 +152,27 @@ export const OwnerReportsView: React.FC = () => {
     }
     setAuthSubmitting(true);
     try {
-      const res = await fetch('/api/owner/setup-pin', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pin: pinInput.trim() }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error(data.error || 'Gagal membuat PIN Owner');
+      let token: string;
+      if (runtimeMode === 'static') {
+        token = await staticOwnerSetupPin(pinInput.trim());
+      } else {
+        const res = await fetch('/api/owner/setup-pin', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pin: pinInput.trim() }),
+        });
+        const contentType = res.headers.get('content-type') || '';
+        if (res.status === 404 || !contentType.includes('application/json')) {
+          token = await staticOwnerSetupPin(pinInput.trim());
+        } else {
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            throw new Error(data.error || 'Gagal membuat PIN Owner');
+          }
+          token = data.token;
+        }
       }
-      setOwnerToken(data.token);
+      setOwnerToken(token);
       setPinInput('');
       setConfirmPinInput('');
       await loadAuthStatus();
@@ -154,16 +193,31 @@ export const OwnerReportsView: React.FC = () => {
     }
     setAuthSubmitting(true);
     try {
-      const res = await fetch('/api/owner/verify-pin', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pin: pinInput.trim() }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error(data.error || 'PIN tidak valid');
+      let token: string;
+      if (runtimeMode === 'static') {
+        const verified = await staticOwnerVerifyPin(pinInput.trim());
+        if (!verified) throw new Error('PIN Owner tidak cocok.');
+        token = verified;
+      } else {
+        const res = await fetch('/api/owner/verify-pin', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pin: pinInput.trim() }),
+        });
+        const contentType = res.headers.get('content-type') || '';
+        if (res.status === 404 || !contentType.includes('application/json')) {
+          const verified = await staticOwnerVerifyPin(pinInput.trim());
+          if (!verified) throw new Error('PIN Owner tidak cocok.');
+          token = verified;
+        } else {
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            throw new Error(data.error || 'PIN tidak valid');
+          }
+          token = data.token;
+        }
       }
-      setOwnerToken(data.token);
+      setOwnerToken(token);
       setPinInput('');
       notify('Akses Laporan Owner dibuka');
     } catch (err) {
@@ -185,20 +239,31 @@ export const OwnerReportsView: React.FC = () => {
       return;
     }
     try {
-      const res = await fetch('/api/owner/change-pin', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${ownerToken}`,
-        },
-        body: JSON.stringify({
-          currentPin: currentPin.trim(),
-          newPin: newPin.trim(),
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error(data.error || 'Gagal mengubah PIN');
+      if (runtimeMode === 'static') {
+        const ok = await staticOwnerChangePin(currentPin.trim(), newPin.trim());
+        if (!ok) throw new Error('PIN lama tidak cocok.');
+      } else {
+        const res = await fetch('/api/owner/change-pin', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${ownerToken}`,
+          },
+          body: JSON.stringify({
+            currentPin: currentPin.trim(),
+            newPin: newPin.trim(),
+          }),
+        });
+        const contentType = res.headers.get('content-type') || '';
+        if (res.status === 404 || !contentType.includes('application/json')) {
+          const ok = await staticOwnerChangePin(currentPin.trim(), newPin.trim());
+          if (!ok) throw new Error('PIN lama tidak cocok.');
+        } else {
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            throw new Error(data.error || 'Gagal mengubah PIN');
+          }
+        }
       }
       setShowChangePinModal(false);
       setCurrentPin('');

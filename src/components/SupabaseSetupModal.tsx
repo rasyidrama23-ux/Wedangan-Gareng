@@ -8,7 +8,7 @@ interface SupabaseSetupModalProps {
 }
 
 export const SupabaseSetupModal: React.FC<SupabaseSetupModalProps> = ({ open, onClose }) => {
-  const { cloudHealth, refreshCloudState, notify } = usePos();
+  const { cloudHealth, runtimeMode, refreshCloudState, notify } = usePos();
   const [copied, setCopied] = useState(false);
   const [checking, setChecking] = useState(false);
 
@@ -42,7 +42,12 @@ export const SupabaseSetupModal: React.FC<SupabaseSetupModalProps> = ({ open, on
                 Hubungkan Proyek Supabase Anda
               </h3>
               <p className="text-xs text-stone-500">
-                Status saat ini: {cloudHealth.storageMode === 'supabase' ? 'Terhubung' : 'Mode Preview Sementara'}
+                Status saat ini:{' '}
+                {cloudHealth.storageMode === 'supabase'
+                  ? 'Terhubung'
+                  : runtimeMode === 'static'
+                  ? 'Hosting Statis (Browser LocalStorage)'
+                  : 'Mode Preview Sementara'}
               </p>
             </div>
           </div>
@@ -62,19 +67,36 @@ export const SupabaseSetupModal: React.FC<SupabaseSetupModalProps> = ({ open, on
 
           <div className="space-y-3">
             <h4 className="text-xs font-bold text-stone-800">
-              Langkah 1 — Tambahkan Secrets di Panel Pengaturan AI Studio
+              {runtimeMode === 'static'
+                ? 'Langkah 1 — Konfigurasi GitHub Secrets (Opsional untuk GitHub Pages)'
+                : 'Langkah 1 — Tambahkan Secrets di Panel Pengaturan AI Studio'}
             </h4>
-            <p className="text-xs text-stone-600 leading-relaxed">
-              Buka <strong>Project Settings → Data API / API Keys</strong> di Supabase, lalu salin{' '}
-              <strong>Project URL</strong> (berformat <code className="font-mono">https://xxxx.supabase.co</code>,{' '}
-              bukan link <code className="font-mono">supabase.com/dashboard/...</code>) dan{' '}
-              <strong>service_role</strong> key.
-            </p>
-            <div className="bg-stone-50 border border-stone-200 rounded-xl p-3.5 font-mono text-xs space-y-1 text-stone-800">
-              <p>SUPABASE_URL=https://kodeproyek.supabase.co</p>
-              <p>SUPABASE_SERVICE_ROLE_KEY=eyJ... (Service Role Key dari Project Settings → API)</p>
-              <p className="text-stone-500">OWNER_PIN=123456 (opsional, atau buat langsung di tab Laporan Owner)</p>
-            </div>
+            {runtimeMode === 'static' ? (
+              <>
+                <p className="text-xs text-stone-600 leading-relaxed">
+                  Pada hosting statis <strong>GitHub Pages</strong>, data otomatis tersimpan aman di browser ini. Jika ingin sinkronisasi antar perangkat lewat Supabase, buka repositori GitHub Anda →{' '}
+                  <strong>Settings → Secrets and variables → Actions</strong> lalu tambahkan:
+                </p>
+                <div className="bg-stone-50 border border-stone-200 rounded-xl p-3.5 font-mono text-xs space-y-1 text-stone-800">
+                  <p>VITE_SUPABASE_URL=https://kodeproyek.supabase.co</p>
+                  <p>VITE_SUPABASE_ANON_KEY=eyJ... (Anon / Publishable Key dari Project Settings → API)</p>
+                </div>
+              </>
+            ) : (
+              <>
+                <p className="text-xs text-stone-600 leading-relaxed">
+                  Buka <strong>Project Settings → Data API / API Keys</strong> di Supabase, lalu salin{' '}
+                  <strong>Project URL</strong> (berformat <code className="font-mono">https://xxxx.supabase.co</code>,{' '}
+                  bukan link <code className="font-mono">supabase.com/dashboard/...</code>) dan{' '}
+                  <strong>service_role</strong> key.
+                </p>
+                <div className="bg-stone-50 border border-stone-200 rounded-xl p-3.5 font-mono text-xs space-y-1 text-stone-800">
+                  <p>SUPABASE_URL=https://kodeproyek.supabase.co</p>
+                  <p>SUPABASE_SERVICE_ROLE_KEY=eyJ... (Service Role Key dari Project Settings → API)</p>
+                  <p className="text-stone-500">OWNER_PIN=123456 (opsional, atau buat langsung di tab Laporan Owner)</p>
+                </div>
+              </>
+            )}
           </div>
 
           <div className="space-y-2">
